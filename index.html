@@ -82,6 +82,23 @@
     return bytesToLatin1(new TextEncoder().encode(text));
   }
 
+  /* the brain's memory (buba.lua) stores russian as cp1251 single bytes.
+     messages must be sent to it in the same encoding or its grams cannot
+     see them at all. characters outside cp1251 fall back to utf-8 bytes. */
+  const CP1251_ENC = {};
+  for (let i = 0; i < 128; i++) CP1251_ENC[CP1251[i]] = 128 + i;
+  const utf8Enc = new TextEncoder();
+  function encodeText(text) {
+    const out = [];
+    for (const ch of text) {
+      const b = CP1251_ENC[ch];
+      if (b !== undefined) { out.push(b); continue; }
+      const enc = utf8Enc.encode(ch);
+      for (let i = 0; i < enc.length; i++) out.push(enc[i]);
+    }
+    return bytesToLatin1(Uint8Array.from(out));
+  }
+
   /* the training data mixes cp1251 and utf-8 bytes: decode both */
   const utf8Strict = new TextDecoder("utf-8", { fatal: true });
   function decodeHybrid(latin1) {
@@ -291,35 +308,38 @@
     }
 
     respond(userText, learn) {
-      const seed = utf8ToLatin1(userText);
+      /* encode like the brain stores it: russian in as cp1251 bytes */
+      const seed = encodeText(userText);
       if (learn) this.train(seed);
 
-      const candidates = [seed + this.endMarker, seed];
-      for (let cut = 1; cut < seed.length - 2 && candidates.length < 10; cut++)
-        candidates.push(seed.slice(0, seed.length - cut));
-
-      let ctx = null;
-      for (const c of candidates) {
-        const g = c.slice(-this.n);
-        if (g.length === this.n && this.weights[g]) { ctx = c; break; }
-      }
-      if (!ctx) {
-        const g = this.pickSeedGram(seed);
-        if (!g) return { text: userText, mode: "echo" };
-        ctx = g;
-      }
+      const contexts = [seed, seed + this.endMarker];
+      for (let cut = 1; cut < seed.length - 2 && contexts.length < 10; cut++)
+        contexts.push(seed.slice(0, seed.length - cut));
 
       const MAX_REPLY = 640;
       let best = "";
-      const attempts = 8;
-      for (let i = 0; i < attempts; i++) {
-        const full = this.generate(ctx, ctx.length + MAX_REPLY);
-        const cont = full.slice(ctx.length);
-        if (cont.length > best.length) best = cont;
+      for (const ctx of contexts) {
+        const g = ctx.slice(-this.n);
+        if (g.length !== this.n || !this.weights[g]) continue;
+        for (let i = 0; i < 4; i++) {
+          const cont = this.generate(ctx, ctx.length + MAX_REPLY).slice(ctx.length);
+          if (cont.length > best.length) best = cont;
+        }
+        if (best.trim().length >= 24) break;
       }
+      if (best.trim().length < 4) {
+        /* nothing the brain knows how to continue — speak from its own memory */
+        const g = this.pickSeedGram(seed);
+        if (g) {
+          for (let i = 0; i < 4; i++) {
+            const cont = this.generate(g, g.length + MAX_REPLY).slice(g.length);
+            if (cont.length > best.length) best = cont;
+          }
+        }
+      }
+      if (!best.trim()) return { text: userText, mode: "echo" };
       if (best.length >= MAX_REPLY) best = best.replace(/\S+$/, "");
       const reply = best.replace(/^[\r\n]+/, "").replace(/[\r\n]+$/, "");
-      if (!reply.trim()) return { text: userText, mode: "echo" };
       return { text: reply, mode: "gen" };
     }
   }
