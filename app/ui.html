@@ -1,0 +1,209 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>lua mind</title>
+<style>
+  body { background:#000; color:#ddd; font-family:monospace; margin:0; }
+  #app { display:flex; height:100vh; }
+  #side { width:200px; border-right:1px solid #222; padding:10px; overflow-y:auto; }
+  #main { flex:1; display:flex; flex-direction:column; min-width:0; }
+  #msgs { flex:1; overflow-y:auto; padding:14px; }
+  .m { margin:0 0 14px; }
+  .w { color:#666; font-size:11px; margin-bottom:2px; }
+  .t { white-space:pre-wrap; overflow-wrap:break-word; }
+  #bar { border-top:1px solid #222; padding:10px; }
+  #in { width:100%; background:#000; color:#ddd; border:1px solid #333; padding:8px; font-family:monospace; font-size:14px; box-sizing:border-box; }
+  .link { color:#888; cursor:pointer; }
+  .link:hover { color:#ddd; }
+  .c { margin:6px 0; font-size:12px; color:#888; cursor:pointer; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .c.on { color:#ddd; }
+  .x { color:#555; margin-left:6px; }
+  .x:hover { color:#f66; }
+  button { background:#000; color:#ddd; border:1px solid #333; padding:4px 10px; font-family:monospace; cursor:pointer; }
+  #settings { display:none; border-top:1px solid #222; margin-top:12px; padding-top:12px; font-size:12px; color:#888; }
+  #settings label { display:block; margin:8px 0; }
+  .about { line-height:1.5; margin-top:12px; }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="side">
+    <div><span class="link" id="newchat">+ new chat</span> <button id="settingsbtn">settings</button></div>
+    <div id="chats"></div>
+    <div id="settings">
+      <label><input type="checkbox" id="learn"> learn from my messages</label>
+      <div><span class="link" id="resetmem">reset memory</span></div>
+      <div><span class="link" id="delall">delete all chats</span></div>
+      <div class="about">
+        this app runs the original files unchanged:
+        121.lua is the engine (its main() and send_text() are called exactly as
+        the old host called them), buba.lua is its memory (loaded by 121.lua
+        itself from the path it expects), viewer.lua is the empty one.
+        temperature is 1.5, set inside 121.lua. memory is learned while the
+        app runs; reset memory brings the original buba.lua brain back.
+      </div>
+    </div>
+  </div>
+  <div id="main">
+    <div id="msgs"></div>
+    <div id="bar"><input id="in" placeholder="type a message..." autocomplete="off"></div>
+  </div>
+</div>
+<script>
+"use strict";
+(function () {
+  var KEY = "lua-mind-chat-v1";
+  var store;
+  try {
+    store = JSON.parse(localStorage.getItem(KEY));
+    if (!store || !Array.isArray(store.chats)) store = null;
+  } catch (e) { store = null; }
+  if (!store) store = { chats: [], active: null, learn: true };
+
+  function save() {
+    try { localStorage.setItem(KEY, JSON.stringify(store)); } catch (e) {}
+  }
+  function activeChat() {
+    var c = store.chats.filter(function (c) { return c.id === store.active; })[0];
+    if (!c) {
+      c = {
+        id: String(Date.now()) + Math.random().toString(36).slice(2, 6),
+        title: "new chat",
+        messages: []
+      };
+      store.chats.unshift(c);
+      store.active = c.id;
+      save();
+    }
+    return c;
+  }
+
+  var msgsEl = document.getElementById("msgs");
+  var chatsEl = document.getElementById("chats");
+  var busy = false;
+
+  function render() {
+    msgsEl.textContent = "";
+    var c = activeChat();
+    c.messages.forEach(function (m) {
+      msgsEl.appendChild(msgEl(m.role, m.text));
+    });
+    msgsEl.scrollTop = msgsEl.scrollHeight;
+
+    chatsEl.textContent = "";
+    store.chats.forEach(function (ch) {
+      var d = document.createElement("div");
+      d.className = "c" + (ch.id === store.active ? " on" : "");
+      var s = document.createElement("span");
+      s.textContent = (ch.id === store.active ? "> " : "") + ch.title;
+      s.onclick = function () { store.active = ch.id; save(); render(); };
+      var x = document.createElement("span");
+      x.className = "x";
+      x.textContent = "x";
+      x.onclick = function () {
+        store.chats = store.chats.filter(function (c) { return c.id !== ch.id; });
+        if (store.active === ch.id) store.active = store.chats.length ? store.chats[0].id : null;
+        save();
+        render();
+      };
+      d.appendChild(s);
+      d.appendChild(x);
+      chatsEl.appendChild(d);
+    });
+  }
+
+  function msgEl(role, text) {
+    var d = document.createElement("div");
+    d.className = "m";
+    var w = document.createElement("div");
+    w.className = "w";
+    w.textContent = role === "user" ? "you" : "mind";
+    var t = document.createElement("div");
+    t.className = "t";
+    t.setAttribute("dir", "auto");
+    t.textContent = text;
+    d.appendChild(w);
+    d.appendChild(t);
+    return d;
+  }
+
+  var input = document.getElementById("in");
+  input.addEventListener("keydown", function (e) {
+    if (e.key !== "Enter" || busy) return;
+    e.preventDefault();
+    var text = input.value.trim();
+    if (!text) return;
+    input.value = "";
+    busy = true;
+
+    var c = activeChat();
+    c.messages.push({ role: "user", text: text });
+    if (c.messages.length === 1) c.title = text.slice(0, 28);
+    save();
+    render();
+
+    var pending = msgEl("mind", "...");
+    msgsEl.appendChild(pending);
+    msgsEl.scrollTop = msgsEl.scrollHeight;
+
+    fetch("/api/reply", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: text, learn: store.learn })
+    }).then(function (r) { return r.json(); }).then(function (data) {
+      pending.remove();
+      var reply = data.reply || text;
+      c.messages.push({ role: "mind", text: reply });
+      save();
+      render();
+      busy = false;
+      input.focus();
+    }).catch(function (err) {
+      pending.remove();
+      c.messages.push({ role: "mind", text: "error: " + err });
+      save();
+      render();
+      busy = false;
+    });
+  });
+
+  var settingsEl = document.getElementById("settings");
+  document.getElementById("settingsbtn").onclick = function () {
+    settingsEl.style.display = settingsEl.style.display === "block" ? "none" : "block";
+  };
+  var learnEl = document.getElementById("learn");
+  learnEl.checked = store.learn;
+  learnEl.onchange = function () { store.learn = learnEl.checked; save(); };
+  document.getElementById("newchat").onclick = function () {
+    store.active = null;
+    activeChat();
+    render();
+    input.focus();
+  };
+  document.getElementById("resetmem").onclick = function () {
+    fetch("/api/reset", { method: "POST" }).then(function () {
+      c_reset_note();
+    }).catch(function (e) { c_reset_note(String(e)); });
+    function c_reset_note(err) {
+      var chat = activeChat();
+      chat.messages.push({ role: "mind", text: err ? "reset failed: " + err : "memory reset. the original buba.lua brain is back." });
+      save();
+      render();
+    }
+  };
+  document.getElementById("delall").onclick = function () {
+    if (confirm("delete all chats?")) {
+      store = { chats: [], active: null, learn: store.learn };
+      save();
+      render();
+    }
+  };
+
+  render();
+  input.focus();
+})();
+</script>
+</body>
+</html>
